@@ -1,0 +1,102 @@
+spring:
+  application:
+    name: global-notificaiton-service
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:notification}}
+    username: ${DB_USERNAME:notification}
+    password: ${DB_PASSWORD:notification}
+    hikari:
+      # Each batch partition can hold 2 connections (chunk transaction + short claim transaction), plus web threads.
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 2
+
+  flyway:
+    enabled: true            # owns BOTH our schema and the Spring Batch metadata tables (V1)
+
+  batch:
+    job:
+      enabled: false         # never auto-run at startup; EmailJobLauncher decides
+    jdbc:
+      initialize-schema: never
+
+  task:
+    scheduling:
+      pool:
+        size: 2
+
+  jackson:
+    default-property-inclusion: non_null
+
+  # SMTP. Default = Mailpit (docker compose). Switch to a real relay by environment variables only, e.g.
+  #   MAIL_HOST=smtp.office365.com MAIL_PORT=587 MAIL_USERNAME=... MAIL_PASSWORD=... MAIL_SMTP_AUTH=true MAIL_STARTTLS=true
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+      mail.smtp.connectiontimeout: ${MAIL_CONNECT_TIMEOUT_MS:5000}
+      mail.smtp.timeout: ${MAIL_READ_TIMEOUT_MS:15000}
+      mail.smtp.writetimeout: ${MAIL_READ_TIMEOUT_MS:15000}
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    enabled: ${SPRINGDOC_API_DOCS_ENABLED:true}
+
+app:
+  mail:
+    from: ${MAIL_FROM:no-reply@example.com}
+    from-name: ${MAIL_FROM_NAME:}
+
+  # Limits enforced by the intake API (HTTP 400 when exceeded)
+  limits:
+    max-messages-per-request: ${LIMIT_MAX_MESSAGES:1000}
+    max-recipients-per-message: ${LIMIT_MAX_RECIPIENTS:50}
+    max-attachments-per-message: ${LIMIT_MAX_ATTACHMENTS:10}
+    max-attachment-bytes: ${LIMIT_MAX_ATTACHMENT_BYTES:10485760}      # 10 MB per attachment (decoded)
+    max-total-attachment-bytes: ${LIMIT_MAX_TOTAL_ATTACHMENT_BYTES:20971520}  # 20 MB per message (decoded)
+
+  dispatch:
+    max-attempts: ${DISPATCH_MAX_ATTEMPTS:5}
+    retry-base-delay: ${DISPATCH_RETRY_BASE_DELAY:PT30S}   # delay = base * 2^(attempt-1), capped by max-delay
+    retry-max-delay: ${DISPATCH_RETRY_MAX_DELAY:PT1H}
+    lock-timeout: ${DISPATCH_LOCK_TIMEOUT:PT10M}            # PROCESSING rows older than this are re-queued
+    clear-attachments-on-sent: true                         # free the bytea storage once delivered
+
+  # ---- Spring Batch job (the "grid + chunk" design) --------------------------------------------------------------
+  #  grid-size        parallel partitions = parallel SMTP senders per instance
+  #  chunk-size       rows pulled from the queue table per claim = items per chunk transaction (the "pull size")
+  #  max-rows-per-run upper bound of rows one job run takes, then the scheduler re-evaluates
+  batch:
+    enabled: ${BATCH_ENABLED:true}
+    interval-ms: ${BATCH_INTERVAL_MS:2000}          # pause between job runs (checked only when work exists)
+    initial-delay-ms: ${BATCH_INITIAL_DELAY_MS:5000}
+    grid-size: ${BATCH_GRID_SIZE:4}
+    chunk-size: ${BATCH_CHUNK_SIZE:50}
+    max-rows-per-run: ${BATCH_MAX_ROWS_PER_RUN:10000}
+
+  maintenance:
+    interval-ms: ${MAINTENANCE_INTERVAL_MS:30000}   # re-queue stuck PROCESSING rows
+
+  retention:
+    purge-cron: "0 15 3 * * *"
+    days: ${RETENTION_DAYS:14}                      # SENT/FAILED rows and old Spring Batch metadata are deleted after this

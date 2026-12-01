@@ -1,0 +1,55 @@
+# Local stack: PostgreSQL + Mailpit (fake SMTP with web UI) + the service.
+#   docker compose up --build
+#   API:      http://localhost:8080/swagger-ui.html
+#   Mailpit:  http://localhost:8025   (every e-mail the service sends lands here)
+# Real SMTP later: set MAIL_HOST / MAIL_PORT / MAIL_USERNAME / MAIL_PASSWORD / MAIL_SMTP_AUTH / MAIL_STARTTLS in .env
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${DB_NAME:-notification}
+      POSTGRES_USER: ${DB_USERNAME:-notification}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-notification}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-notification} -d ${DB_NAME:-notification}"]
+      interval: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"   # web UI
+      - "1025:1025"   # SMTP
+    environment:
+      MP_MAX_MESSAGES: 5000
+
+  notification-service:
+    build: .
+    image: global-notificaiton-service:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-notification}
+      DB_USERNAME: ${DB_USERNAME:-notification}
+      DB_PASSWORD: ${DB_PASSWORD:-notification}
+      MAIL_HOST: ${MAIL_HOST:-mailpit}
+      MAIL_PORT: ${MAIL_PORT:-1025}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_SMTP_AUTH: ${MAIL_SMTP_AUTH:-false}
+      MAIL_STARTTLS: ${MAIL_STARTTLS:-false}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@example.com}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Notification Service}
+      BATCH_GRID_SIZE: ${BATCH_GRID_SIZE:-4}
+      BATCH_CHUNK_SIZE: ${BATCH_CHUNK_SIZE:-50}
+    restart: unless-stopped
+
+volumes:
+  pgdata:

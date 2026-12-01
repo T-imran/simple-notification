@@ -1,0 +1,143 @@
+# Azure DevOps pipeline: build + test -> docker image to ACR -> deploy to Azure Container Apps.
+#
+# One-time setup (Project settings -> Service connections / Pipelines -> Environments), see docs/CICD.md:
+#   acrServiceConnection    Docker Registry service connection pointing at your Azure Container Registry
+#   azureServiceConnection  Azure Resource Manager service connection (subscription that owns the Container App)
+#   Environments "notification-dev" / "notification-prod": add an Approval check on prod.
+
+trigger:
+  branches:
+    include: [main, develop]
+  paths:
+    exclude: [docs/*, '*.md']
+
+pr:
+  branches:
+    include: [main, develop]
+
+variables:
+  imageRepository: global-notificaiton-service
+  acrServiceConnection: acr-connection            # <- change
+  azureServiceConnection: azure-connection        # <- change
+  acrLoginServer: myregistry.azurecr.io           # <- change
+  containerAppResourceGroup: rg-notification      # <- change
+  jdkVersion: '25'
+  MAVEN_CACHE_FOLDER: $(Pipeline.Workspace)/.m2/repository
+  MAVEN_OPTS: '-Dmaven.repo.local=$(MAVEN_CACHE_FOLDER)'
+
+stages:
+  # ------------------------------------------------------------------------------------------------------------------
+  - stage: Build
+    displayName: Build & test
+    jobs:
+      - job: Maven
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - script: |
+              set -e
+              curl -fsSL "https://api.adoptium.net/v3/binary/latest/$(jdkVersion)/ga/linux/x64/jdk/hotspot/normal/eclipse" -o $(Agent.TempDirectory)/jdk.tar.gz
+              mkdir -p $(Agent.ToolsDirectory)/jdk$(jdkVersion)
+              tar -xzf $(Agent.TempDirectory)/jdk.tar.gz -C $(Agent.ToolsDirectory)/jdk$(jdkVersion) --strip-components=1
+              echo "##vso[task.setvariable variable=JAVA_HOME]$(Agent.ToolsDirectory)/jdk$(jdkVersion)"
+              echo "##vso[task.prependpath]$(Agent.ToolsDirectory)/jdk$(jdkVersion)/bin"
+            displayName: Install JDK $(jdkVersion)
+
+          - task: Cache@2
+            displayName: Cache Maven repository
+            inputs:
+              key: 'maven | "$(Agent.OS)" | pom.xml'
+              restoreKeys: |
+                maven | "$(Agent.OS)"
+              path: $(MAVEN_CACHE_FOLDER)
+
+          # Integration tests use embedded PostgreSQL + GreenMail (no Docker or external services needed).
+          - script: ./mvnw -B -ntp verify
+            displayName: Maven verify
+
+          - task: PublishTestResults@2
+            displayName: Publish test results
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: '**/target/surefire-reports/TEST-*.xml'
+
+          - task: CopyFiles@2
+            inputs:
+              SourceFolder: $(System.DefaultWorkingDirectory)/target
+              Contents: '*.jar'
+              TargetFolder: $(Build.ArtifactStagingDirectory)
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: jar
+
+  # ------------------------------------------------------------------------------------------------------------------
+  - stage: Image
+    displayName: Docker image to ACR
+    dependsOn: Build
+    condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - job: Docker
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - task: Docker@2
+            displayName: Build and push
+            inputs:
+              command: buildAndPush
+              containerRegistry: $(acrServiceConnection)
+              repository: $(imageRepository)
+              Dockerfile: Dockerfile
+              tags: |
+                $(Build.BuildId)
+                latest
+
+  # ------------------------------------------------------------------------------------------------------------------
+  - stage: DeployDev
+    displayName: Deploy to dev
+    dependsOn: Image
+    condition: and(succeeded(), in(variables['Build.SourceBranchName'], 'develop', 'main'))
+    jobs:
+      - deployment: Dev
+        environment: notification-dev
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: Update Container App
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az containerapp update \
+                        --name notification-service-dev \
+                        --resource-group $(containerAppResourceGroup) \
+                        --image $(acrLoginServer)/$(imageRepository):$(Build.BuildId)
+
+  - stage: DeployProd
+    displayName: Deploy to prod
+    dependsOn: DeployDev
+    condition: and(succeeded(), eq(variables['Build.SourceBranchName'], 'main'))
+    jobs:
+      - deployment: Prod
+        environment: notification-prod       # add an approval check on this environment
+        pool:
+          vmImage: ubuntu-latest
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: AzureCLI@2
+                  displayName: Update Container App
+                  inputs:
+                    azureSubscription: $(azureServiceConnection)
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      az containerapp update \
+                        --name notification-service-prod \
+                        --resource-group $(containerAppResourceGroup) \
+                        --image $(acrLoginServer)/$(imageRepository):$(Build.BuildId)
