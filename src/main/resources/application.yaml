@@ -8,8 +8,12 @@ spring:
     password: ${DB_PASSWORD:notification}
     hikari:
       # Each batch partition can hold 2 connections (chunk transaction + short claim transaction), plus web threads.
-      maximum-pool-size: ${DB_POOL_SIZE:20}
+      maximum-pool-size: ${DB_POOL_SIZE:10}
       minimum-idle: 2
+      keepalive-time: 30000
+      idle-timeout: 300000
+      max-lifetime: 600000
+      connection-test-query: SELECT 1
 
   flyway:
     enabled: true            # owns BOTH our schema and the Spring Batch metadata tables (V1)
