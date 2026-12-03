@@ -70,6 +70,7 @@ app:
   mail:
     from: ${MAIL_FROM:no-reply@example.com}
     from-name: ${MAIL_FROM_NAME:}
+    mailtrap-token: ${MAILTRAP_API_TOKEN:}
 
   # Limits enforced by the intake API (HTTP 400 when exceeded)
   limits:

@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record AppProperties(Mail mail, Limits limits, Dispatch dispatch, Batch batch, Maintenance maintenance,
                             Retention retention) {
 
-    public record Mail(String from, String fromName) {
+    public record Mail(String from, String fromName, String mailtrapToken) {
     }
 
     public record Limits(int maxMessagesPerRequest, int maxRecipientsPerMessage, int maxAttachmentsPerMessage,
